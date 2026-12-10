@@ -97,6 +97,31 @@ public class ServerSocketServiceTest {
   }
 
   @Test
+  public void secondConnectionWithSameId_isClosedAndServiceKeepsRunning() throws Exception {
+    UUID id = UUID.randomUUID();
+    Socket firstSocket = openConnectionAndIdentify(id);
+    Socket secondSocket = openConnectionAndIdentify(id);
+
+    // The service closes the second connection, so reading from it reaches the end of the stream.
+    // The timeout keeps this from waiting forever if the service leaves the connection open.
+    secondSocket.setSoTimeout(10_000);
+    assertThat(secondSocket.getInputStream().read()).isEqualTo(-1);
+    assertTrue(service.isRunning());
+
+    // The id still refers to the first connection...
+    Future<OpenedSocket> clientSocketFuture = createOpenedSocket(firstSocket);
+    ListenableFuture<OpenedSocket> serverConnection = service.getConnection(id);
+    assertEndsConnected(clientSocketFuture.get(), serverConnection.get());
+
+    // ...and the service still accepts connections with other ids.
+    UUID otherId = UUID.randomUUID();
+    ListenableFuture<OpenedSocket> otherServerConnection = service.getConnection(otherId);
+    Future<OpenedSocket> otherClientSocketFuture =
+        createOpenedSocket(openConnectionAndIdentify(otherId));
+    assertEndsConnected(otherClientSocketFuture.get(), otherServerConnection.get());
+  }
+
+  @Test
   public void getConnectionStoppedService() throws Exception {
     UUID id = UUID.randomUUID();
     ListenableFuture<OpenedSocket> pendingServerConnection = service.getConnection(id);

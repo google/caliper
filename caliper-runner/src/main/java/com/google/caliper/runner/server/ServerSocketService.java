@@ -43,6 +43,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.logging.Logger;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -94,6 +96,8 @@ import javax.inject.Singleton;
  */
 @Singleton
 public final class ServerSocketService extends AbstractExecutionThreadService {
+  private static final Logger logger = Logger.getLogger(ServerSocketService.class.getName());
+
   private enum Source {
     REQUEST,
     ACCEPT
@@ -184,14 +188,45 @@ public final class ServerSocketService extends AbstractExecutionThreadService {
       }
 
       UUID id = getId(socket);
+      SettableFuture<Socket> future = getFutureForAcceptedConnection(id);
+      if (future == null) {
+        // Each worker connects once, using an id of its own, so nothing is waiting for a second
+        // connection with the same id. Close the connection and keep accepting others rather than
+        // failing this service, which would end the whole run.
+        logger.warning(
+            "Closing a connection with id " + id + ": one with that id was already accepted");
+        try {
+          socket.close();
+        } catch (IOException e) {
+          // best effort...
+        }
+        continue;
+      }
       // N.B. you should not call set with the lock held, to prevent same thread executors from
       // running with the lock.
-      getSocketImpl(id, Source.ACCEPT).set(socket);
+      future.set(socket);
     }
   }
 
   private UUID getId(Socket socket) throws IOException {
     return Uuids.readFromChannel(Channels.newChannel(socket.getInputStream()));
+  }
+
+  /**
+   * Returns the future for a connection with the given id that was just accepted, or {@code null}
+   * if a connection with that id was already accepted.
+   */
+  @Nullable
+  private SettableFuture<Socket> getFutureForAcceptedConnection(UUID id) {
+    lock.lock();
+    try {
+      if (connectionState.containsEntry(Source.ACCEPT, id)) {
+        return null;
+      }
+      return getSocketImpl(id, Source.ACCEPT);
+    } finally {
+      lock.unlock();
+    }
   }
 
   /**
